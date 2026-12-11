@@ -101,12 +101,16 @@ jobs:
           echo "===== zip alignment (16K pages) ====="
           "${BT}/zipalign" -c -P 16 -v 4 "${OUT}" | tail -3
 
-          echo "===== apksigner verify ====="
+          echo "===== apksigner verify (minSdk 28 default) ====="
           "${BT}/apksigner" verify --verbose --print-certs "${OUT}" | tee verification.txt
           grep -E "certificate SHA-1 digest: ${EXPECTED_CERT_SHA1}$" verification.txt
-          grep -qE "^Verified using v1 scheme .*: true" verification.txt
-          grep -qE "^Verified using v2 scheme .*: true" verification.txt
-          grep -qE "^Verified using v3 scheme .*: true" verification.txt
+
+          echo "===== apksigner verify (force all schemes, minSdk 21) ====="
+          "${BT}/apksigner" verify --min-sdk-version 21 --max-sdk-version 36 \
+            --verbose --print-certs "${OUT}" | tee verification-all.txt
+          grep -qE "^Verified using v1 scheme .*: true" verification-all.txt
+          grep -qE "^Verified using v2 scheme .*: true" verification-all.txt
+          grep -qE "^Verified using v3 scheme .*: true" verification-all.txt
 
           echo "===== package info (aapt2 badging) ====="
           "${BT}/aapt2" dump badging "${OUT}" | tee badging.txt | head -5
@@ -127,6 +131,7 @@ jobs:
             OpenVoWiFi-*-9eSIM-signed.apk
             OpenVoWiFi-*-9eSIM-signed.apk.sha256
             verification.txt
+            verification-all.txt
             badging.txt
           if-no-files-found: warn
 
@@ -139,6 +144,6 @@ jobs:
           TAG="v${{ inputs.version_name }}-9esim"
           gh release delete "${TAG}" --yes --cleanup-tag 2>/dev/null || true
           gh release create "${TAG}" \
-            "${OUT}" "${OUT}.sha256" verification.txt badging.txt \
+            "${OUT}" "${OUT}.sha256" verification.txt verification-all.txt badging.txt \
             --title "OpenVoWiFi ${{ inputs.version_name }} (9eSIM 社区证书签名)" \
             --notes "由 GitHub Actions 编译 Release 并经 AGP 内置 signingConfig 签名（v1+v2+v3），证书 SHA-1: d1c0f48b370e74d4ea4770ed4c3cd70a3198d31f。若你的 eUICC ARA-M 放行的是其他证书，请替换 keystore 重新构建。"
