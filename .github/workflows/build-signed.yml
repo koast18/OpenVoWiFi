@@ -66,6 +66,27 @@ jobs:
             gradle :app:assembleRelease -PappVersionName="${{ inputs.version_name }}" --no-daemon --stacktrace
           fi
 
+      - name: Re-sign with apksigner (v1+v2+v3, no zipalign)
+        shell: bash
+        run: |
+          set -euo pipefail
+          BT="$(ls -d "${ANDROID_HOME}"/build-tools/* | sort -V | tail -n 1)"
+          SRC="$(find app/build/outputs/apk/release -maxdepth 1 -name '*-release.apk' | head -n 1)"
+          [ -n "${SRC}" ] || { echo "::error::release apk not found"; exit 1; }
+          echo "source apk: ${SRC}"
+          echo "--- META-INF before re-sign ---"
+          unzip -l "${SRC}" | grep -E "META-INF/(MANIFEST|CERT|\.)" || true
+          OUT="OpenVoWiFi-${{ inputs.version_name }}-9eSIM-signed.apk"
+          # 只重签名，不做 zipalign（AGP 已对齐；签名后再 zipalign 会破坏签名块）
+          "${BT}/apksigner" sign \
+            --ks "${OVW_KS_FILE}" --ks-type JKS --ks-key-alias "${OVW_KEY_ALIAS}" \
+            --ks-pass "pass:${OVW_KS_PASS}" --key-pass "pass:${OVW_KEY_PASS}" \
+            --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
+            --out "${OUT}" "${SRC}"
+          echo "OUT=${OUT}" >> "$GITHUB_ENV"
+          echo "--- META-INF after re-sign ---"
+          unzip -l "${OUT}" | grep -E "META-INF/" || true
+
       - name: Verify APK (signature / alignment / package info)
         shell: bash
         run: |
@@ -73,18 +94,11 @@ jobs:
           BT="$(ls -d "${ANDROID_HOME}"/build-tools/* | sort -V | tail -n 1)"
           echo "build-tools: ${BT}"
           ls -l app/build/outputs/apk/release/
-          APK="$(find app/build/outputs/apk/release -maxdepth 1 -name '*-release.apk' | head -n 1)"
-          [ -n "${APK}" ] || { echo "::error::signed release apk not found"; exit 1; }
-          echo "APK=${APK}" >> "$GITHUB_ENV"
-
-          OUT="OpenVoWiFi-${{ inputs.version_name }}-9eSIM-signed.apk"
-          cp "${APK}" "${OUT}"
-          echo "OUT=${OUT}" >> "$GITHUB_ENV"
 
           echo "===== unzip integrity ====="
           unzip -tq "${OUT}"
 
-          echo "===== zip alignment ====="
+          echo "===== zip alignment (16K pages) ====="
           "${BT}/zipalign" -c -P 16 -v 4 "${OUT}" | tail -3
 
           echo "===== apksigner verify ====="
@@ -105,6 +119,7 @@ jobs:
           sha256sum "${OUT}" | tee "${OUT}.sha256"
 
       - name: Upload artifact
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: OpenVoWiFi-9eSIM-signed
@@ -113,7 +128,7 @@ jobs:
             OpenVoWiFi-*-9eSIM-signed.apk.sha256
             verification.txt
             badging.txt
-          if-no-files-found: error
+          if-no-files-found: warn
 
       - name: Publish to fork release
         if: success()
