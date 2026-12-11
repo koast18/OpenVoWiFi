@@ -44,7 +44,7 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: wrapper
+          gradle-version: '9.9.3'
 
       - name: Download 9eSIM community key
         shell: bash
@@ -59,8 +59,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          chmod +x ./gradlew
-          ./gradlew :app:assembleRelease -PappVersionName="${{ inputs.version_name }}" --no-daemon --stacktrace
+          # 仓库不带 gradlew 脚本，优先用 wrapper，否则用 setup-gradle 提供的 gradle 9.9.3
+          if [ -x ./gradlew ]; then
+            ./gradlew :app:assembleRelease -PappVersionName="${{ inputs.version_name }}" --no-daemon --stacktrace
+          else
+            gradle :app:assembleRelease -PappVersionName="${{ inputs.version_name }}" --no-daemon --stacktrace
+          fi
 
       - name: Verify APK (signature / alignment / package info)
         shell: bash
