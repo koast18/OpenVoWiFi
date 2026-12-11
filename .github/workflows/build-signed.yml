@@ -1,0 +1,96 @@
+name: Build & Sign Release APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: 'versionName override'
+        required: false
+        default: '2.3.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-sign:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Accept Android SDK licenses
+        shell: bash
+        run: |
+          SDK_MANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          if [ -x "${SDK_MANAGER}" ]; then
+            yes | "${SDK_MANAGER}" --licenses >/dev/null 2>&1 || true
+          fi
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: wrapper
+
+      - name: Build unsigned Release APK
+        shell: bash
+        run: |
+          chmod +x ./gradlew || true
+          ./gradlew :app:assembleRelease -PappVersionName="${{ inputs.version_name }}" --no-daemon --stacktrace
+
+      - name: Download community signing key
+        shell: bash
+        run: |
+          curl -fsSL --retry 3 -o community-key.jks \
+            https://raw.githubusercontent.com/9esim/9eSIMCommunityKey/ddc15a8b8c873d42faa6dcda5db03f5dbc4124c4/9eSIMCommunityKey.jks
+          echo "44745c415cd0abb1ca98987f04a9e123f41001d0681b5f57db1c8f0ff86bc1e5  community-key.jks" | sha256sum --check -
+
+      - name: Zipalign and sign
+        shell: bash
+        run: |
+          set -euo pipefail
+          BT="$(ls -d "${ANDROID_HOME}"/build-tools/* | sort -V | tail -n 1)"
+          echo "build-tools: ${BT}"
+          UNSIGNED="$(find app/build/outputs/apk/release -maxdepth 1 -name '*-unsigned.apk' | head -n 1)"
+          [ -n "${UNSIGNED}" ] || UNSIGNED="$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' | head -n 1)"
+          echo "unsigned: ${UNSIGNED}"
+          OUT="OpenVoWiFi-${{ inputs.version_name }}-9eSIM-signed.apk"
+          "${BT}/zipalign" -P 16 -f 4 "${UNSIGNED}" aligned.apk
+          "${BT}/apksigner" sign \
+            --ks community-key.jks --ks-type JKS --ks-key-alias key0 \
+            --ks-pass pass:147258369 --key-pass pass:147258369 \
+            --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
+            --out "${OUT}" aligned.apk
+          "${BT}/apksigner" verify --verbose --print-certs "${OUT}" | tee verification.txt
+          grep -E 'certificate SHA-1 digest: d1c0f48b370e74d4ea4770ed4c3cd70a3198d31f$' verification.txt
+          sha256sum "${OUT}" | tee "${OUT}.sha256"
+          echo "OUT=${OUT}" >> "$GITHUB_ENV"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenVoWiFi-9eSIM-signed
+          path: |
+            OpenVoWiFi-*-9eSIM-signed.apk
+            OpenVoWiFi-*-9eSIM-signed.apk.sha256
+            verification.txt
+          if-no-files-found: error
+
+      - name: Publish to fork release
+        if: success()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          TAG="v${{ inputs.version_name }}-9esim"
+          gh release delete "${TAG}" --yes --cleanup-tag 2>/dev/null || true
+          gh release create "${TAG}" \
+            "${OUT}" "${OUT}.sha256" verification.txt \
+            --title "OpenVoWiFi ${{ inputs.version_name }} (9eSIM community signed)" \
+            --notes "Release-signed with the 9eSIM community key (cert SHA-1 d1c0f48b370e74d4ea4770ed4c3cd70a3198d31f)."
