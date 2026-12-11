@@ -145,8 +145,8 @@ jobs:
         shell: bash
         run: |
           TAG="v${{ inputs.version_name }}-9esim"
-          gh release delete "${TAG}" --yes --cleanup-tag 2>/dev/null || true
-          gh release create "${TAG}" \
+          gh release delete "${TAG}" --repo "${GITHUB_REPOSITORY}" --yes --cleanup-tag 2>/dev/null || true
+          gh release create "${TAG}" --repo "${GITHUB_REPOSITORY}" \
             "${OUT}" "${OUT}.sha256" verification.txt verification-all.txt badging.txt \
             --title "OpenVoWiFi ${{ inputs.version_name }} (9eSIM 社区证书签名)" \
             --notes "由 GitHub Actions 编译 Release 并经 AGP 内置 signingConfig 签名（v1+v2+v3），证书 SHA-1: d1c0f48b370e74d4ea4770ed4c3cd70a3198d31f。若你的 eUICC ARA-M 放行的是其他证书，请替换 keystore 重新构建。"
