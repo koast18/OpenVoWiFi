@@ -19,6 +19,9 @@
     <!-- 可选：用于权限探测时枚举双卡槽 -->
     <uses-permission android:name="android.permission.READ_PHONE_STATE" />
 
+    <!-- 可选：外置 USB CCID 读卡器（需要手机支持 USB Host / OTG） -->
+    <uses-feature android:name="android.hardware.usb.host" android:required="false" />
+
     <application
         android:allowBackup="false"
         android:label="OpenVoWiFi"

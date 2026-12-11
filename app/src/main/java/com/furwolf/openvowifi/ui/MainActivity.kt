@@ -422,9 +422,9 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
         Thread {
             try {
                 OmapiUsimClient(applicationContext).use { usim ->
-                    if (!usim.connect(log = VoWiFiForegroundService::appendGlobalLog)) {
+                    if (!usim.connect(repo.loadConfig(), VoWiFiForegroundService::appendGlobalLog)) {
                         runOnUiThread {
-                            uiState = uiState.copy(cardInfoText = "❌ OMAPI 连接失败（请确认应用签名已获卡片 ARA-M 授权）")
+                            uiState = uiState.copy(cardInfoText = "❌ 连接卡片失败（OMAPI 需 ARA-M 放行签名；USB 读卡器需 OTG 供电与授权）")
                         }
                         return@Thread
                     }
@@ -468,7 +468,7 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
         Thread {
             try {
                 OmapiUsimClient(applicationContext).use { usim ->
-                    if (!usim.connect(log = VoWiFiForegroundService::appendGlobalLog)) return@Thread
+                    if (!usim.connect(cfg, VoWiFiForegroundService::appendGlobalLog)) return@Thread
                     val profile = usim.readProfileInfo(VoWiFiForegroundService::appendGlobalLog) ?: return@Thread
                     IkeV2EpdgClient().connectAndAcquireImsConfig(
                         usimClient = usim,
@@ -512,7 +512,7 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
         Thread {
             try {
                 OmapiUsimClient(applicationContext).use { usim ->
-                    if (!usim.connect(log = VoWiFiForegroundService::appendGlobalLog)) return@Thread
+                    if (!usim.connect(repo.loadConfig(), VoWiFiForegroundService::appendGlobalLog)) return@Thread
                     usim.testSendLocationEnvelope(plmn, VoWiFiForegroundService::appendGlobalLog)
                     val profile = usim.readProfileInfo { }
                     if (profile != null) {

@@ -3,9 +3,7 @@ package com.furwolf.openvowifi.sim
 import com.furwolf.openvowifi.util.HexUtils
 
 import android.content.Context
-import android.se.omapi.Channel
 import android.se.omapi.SEService
-import android.se.omapi.Session
 import java.io.Closeable
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
@@ -51,9 +49,9 @@ class OmapiUsimClient(private val context: Context) : Closeable {
 
     private var executor: ExecutorService? = null
     private var seService: SEService? = null
-    private var session: Session? = null
-    private var usimChannel: Channel? = null
-    private var isimChannel: Channel? = null
+    private var session: CardLink? = null
+    private var usimChannel: ApduChannel? = null
+    private var isimChannel: ApduChannel? = null
     var activeReaderName: String = ""
         private set
 
@@ -68,8 +66,58 @@ class OmapiUsimClient(private val context: Context) : Closeable {
     }
 
     @Synchronized
-    fun connect(preferredReader: String? = null, log: (String) -> Unit): Boolean {
+    fun connect(
+        preferredReader: String? = null,
+        log: (String) -> Unit,
+        source: CardSource = CardSource.OMAPI,
+        usbSlot: Int = 0
+    ): Boolean {
         close()
+
+        val link: CardLink = when (source) {
+            CardSource.OMAPI -> openOmapiLink(preferredReader, log) ?: return false
+            CardSource.USB_READER ->
+                CcidCardLink.open(context, preferredReader, usbSlot, log) ?: return false
+        }
+
+        val usim = openAppChannel(link, AID_USIM_PREFIX)
+        if (usim == null) {
+            log("❌ ${link.displayName} 打开 USIM 逻辑通道失败")
+            link.close()
+            return false
+        }
+        session = link
+        usimChannel = usim
+        activeReaderName = link.displayName
+        log("✅ [${source.label}] 已连接 ${link.displayName} 并打开 USIM 逻辑通道")
+
+        isimChannel = try {
+            openAppChannel(link, AID_ISIM_PREFIX)?.also {
+                log("✅ 检测到独立 ISIM 应用，已打开 ISIM 逻辑通道")
+            }
+        } catch (_: Throwable) {
+            null
+        }
+        if (isimChannel == null) {
+            log("ℹ️ 当前 Profile 无独立 ISIM，IMS 将自动复用 USIM 鉴权与派生身份")
+        }
+        return true
+    }
+
+    /** 按配置连接（OMAPI 或 USB CCID 读卡器）。 */
+    @Synchronized
+    fun connect(cfg: com.furwolf.openvowifi.data.VoWiFiConfig, log: (String) -> Unit): Boolean {
+        val src = CardSource.fromKey(cfg.cardSource)
+        return connect(
+            preferredReader = if (src == CardSource.USB_READER) cfg.usbReaderName.ifBlank { null } else null,
+            log = log,
+            source = src,
+            usbSlot = cfg.usbSlot
+        )
+    }
+
+    /** OMAPI 路径：枚举 SE HAL 暴露的 SIM / UICC reader。 */
+    private fun openOmapiLink(preferredReader: String?, log: (String) -> Unit): CardLink? {
         val latch = CountDownLatch(1)
         val exec = Executors.newSingleThreadExecutor()
         executor = exec
@@ -80,18 +128,17 @@ class OmapiUsimClient(private val context: Context) : Closeable {
         if (!latch.await(5, TimeUnit.SECONDS) || !svc.isConnected) {
             log("❌ OMAPI SEService 连接超时")
             close()
-            return false
+            return null
         }
 
         val simReaders = svc.readers.filter { r ->
             r.isSecureElementPresent &&
                 (r.name.startsWith("SIM", ignoreCase = true) || r.name.startsWith("UICC", ignoreCase = true))
         }
-
         if (simReaders.isEmpty()) {
             log("❌ 未发现在位的 SIM OMAPI Reader")
             close()
-            return false
+            return null
         }
 
         val orderedReaders = if (!preferredReader.isNullOrBlank()) {
@@ -103,46 +150,31 @@ class OmapiUsimClient(private val context: Context) : Closeable {
         for (reader in orderedReaders) {
             try {
                 val sess = reader.openSession()
-                val ch = openAppChannel(sess, AID_USIM_PREFIX)
-                if (ch != null) {
-                    session = sess
-                    usimChannel = ch
-                    activeReaderName = reader.name
-                    log("✅ OMAPI 已连接 ${reader.name} 并打开 USIM 逻辑通道")
-
-                    // 顺便探测是否存在独立的 ISIM 应用（可选，很多卡为 USIM-only）
-                    isimChannel = try {
-                        openAppChannel(sess, AID_ISIM_PREFIX)?.also {
-                            log("✅ 检测到独立 ISIM 应用，已打开 ISIM 逻辑通道")
-                        }
-                    } catch (_: Throwable) {
-                        null
-                    }
-                    if (isimChannel == null) {
-                        log("ℹ️ 当前 Profile 无独立 ISIM，IMS 将自动复用 USIM 鉴权与派生身份")
-                    }
-                    return true
-                } else {
-                    sess.close()
+                val link = OmapiCardLink(sess, reader.name)
+                val probe = openAppChannel(link, AID_USIM_PREFIX)
+                if (probe != null) {
+                    runCatching { probe.close() }
+                    return link
                 }
+                log("⚠️ ${reader.name} 无法打开 USIM 逻辑通道")
+                link.close()
             } catch (e: SecurityException) {
                 log("❌ ${reader.name} 打开 USIM 被拦截 (SecurityException): ${e.message}")
             } catch (e: Throwable) {
                 log("⚠️ ${reader.name} 打开 USIM 失败: ${e.javaClass.simpleName}: ${e.message}")
             }
         }
-
         close()
-        return false
+        return null
     }
 
-    private fun openAppChannel(sess: Session, aid: ByteArray): Channel? {
+    private fun openAppChannel(link: CardLink, aid: ByteArray): ApduChannel? {
         return try {
-            sess.openLogicalChannel(aid, 0x00.toByte())
+            link.openLogicalChannel(aid, 0x00.toByte())
         } catch (e: SecurityException) {
             throw e
         } catch (_: Throwable) {
-            sess.openLogicalChannel(aid, 0x04.toByte())
+            link.openLogicalChannel(aid, 0x04.toByte())
         }
     }
 
@@ -303,7 +335,7 @@ class OmapiUsimClient(private val context: Context) : Closeable {
         val sess = session
         if (sess != null) {
             log("\n>>> [尝试 A] openBasicChannel(null) -> Channel 0 发送 ENVELOPE...")
-            var basicCh: Channel? = null
+            var basicCh: ApduChannel? = null
             try {
                 basicCh = sess.openBasicChannel(null)
                 if (basicCh == null) {
@@ -350,7 +382,7 @@ class OmapiUsimClient(private val context: Context) : Closeable {
         }
     }
 
-    private fun tryFetchIfProactive(ch: Channel, sw: String, tag: String, log: (String) -> Unit) {
+    private fun tryFetchIfProactive(ch: ApduChannel, sw: String, tag: String, log: (String) -> Unit) {
         if (sw.length == 4 && sw.startsWith("91", ignoreCase = true)) {
             val fetchLen = sw.substring(2, 4).toIntOrNull(16) ?: return
             log("✨ $tag 返回 $sw（SIM 卡挂起了 ${fetchLen}B STK 主动式指令），尝试 FETCH...")
@@ -404,7 +436,7 @@ class OmapiUsimClient(private val context: Context) : Closeable {
     }
 
     private fun executeAuthenticate(
-        ch: Channel,
+        ch: ApduChannel,
         tagLabel: String,
         rand: ByteArray,
         autn: ByteArray,
@@ -466,7 +498,7 @@ class OmapiUsimClient(private val context: Context) : Closeable {
         }
     }
 
-    private fun readIsimTlvString(ch: Channel, fileId: ByteArray, isRecordFile: Boolean): String? {
+    private fun readIsimTlvString(ch: ApduChannel, fileId: ByteArray, isRecordFile: Boolean): String? {
         return try {
             if (!selectFile(ch, fileId)) return null
             val raw = if (isRecordFile) {
@@ -490,7 +522,7 @@ class OmapiUsimClient(private val context: Context) : Closeable {
     /**
      * 从 USIM EF_SMSP (6F42) 记录 1 解析 SC-Address (SMSC 号码)
      */
-    private fun readSmscFromEfSmsp(ch: Channel): String? {
+    private fun readSmscFromEfSmsp(ch: ApduChannel): String? {
         return try {
             if (!selectFile(ch, byteArrayOf(0x6F, 0x42))) return null
             val rec = readRecord(ch, 1) ?: return null
@@ -515,7 +547,7 @@ class OmapiUsimClient(private val context: Context) : Closeable {
     /**
      * 从 USIM EF_MSISDN (6F40) 记录 1 解析本机号码 (3GPP TS 31.102 4.2.26)
      */
-    private fun readMsisdnFromEfMsisdn(ch: Channel): String? {
+    private fun readMsisdnFromEfMsisdn(ch: ApduChannel): String? {
         return try {
             if (!selectFile(ch, byteArrayOf(0x6F, 0x40))) return null
             val rec = readRecord(ch, 1) ?: return null
@@ -533,7 +565,7 @@ class OmapiUsimClient(private val context: Context) : Closeable {
         }
     }
 
-    private fun selectFile(ch: Channel, fileId: ByteArray): Boolean {
+    private fun selectFile(ch: ApduChannel, fileId: ByteArray): Boolean {
         val selectAttempts = listOf(
             byteArrayOf(0x00, 0xA4.toByte(), 0x00, 0x04, 0x02, fileId[0], fileId[1]),
             byteArrayOf(0x00, 0xA4.toByte(), 0x00, 0x0C, 0x02, fileId[0], fileId[1]),
@@ -549,7 +581,7 @@ class OmapiUsimClient(private val context: Context) : Closeable {
         return false
     }
 
-    private fun readRecord(ch: Channel, recordNum: Int): ByteArray? {
+    private fun readRecord(ch: ApduChannel, recordNum: Int): ByteArray? {
         var resp = transmitWithAutoGetResponse(ch, byteArrayOf(0x00, 0xB2.toByte(), recordNum.toByte(), 0x04, 0x00))
         var sw = HexUtils.getStatusWord(resp)
         if (sw.startsWith("6C") && resp.size >= 2) {
@@ -561,7 +593,7 @@ class OmapiUsimClient(private val context: Context) : Closeable {
         return resp.copyOfRange(0, resp.size - 2)
     }
 
-    private fun readBinaryAuto(ch: Channel, maxLen: Int): ByteArray? {
+    private fun readBinaryAuto(ch: ApduChannel, maxLen: Int): ByteArray? {
         var resp = transmitWithAutoGetResponse(ch, byteArrayOf(0x00, 0xB0.toByte(), 0x00, 0x00, maxLen.toByte()))
         var sw = HexUtils.getStatusWord(resp)
         if (sw.startsWith("6C") && resp.size >= 2) {
@@ -574,7 +606,7 @@ class OmapiUsimClient(private val context: Context) : Closeable {
     }
 
     private fun selectAndReadBinary(
-        ch: Channel,
+        ch: ApduChannel,
         fileId: ByteArray,
         expectedLen: Int,
         log: (String) -> Unit
@@ -587,7 +619,7 @@ class OmapiUsimClient(private val context: Context) : Closeable {
         return res
     }
 
-    private fun transmitWithAutoGetResponse(ch: Channel, apdu: ByteArray): ByteArray {
+    private fun transmitWithAutoGetResponse(ch: ApduChannel, apdu: ByteArray): ByteArray {
         var resp = ch.transmit(apdu)
         if (resp.size >= 2 && resp[resp.size - 2] == 0x61.toByte()) {
             val le = resp[resp.size - 1]
@@ -629,7 +661,6 @@ class OmapiUsimClient(private val context: Context) : Closeable {
     override fun close() {
         try { isimChannel?.close() } catch (_: Throwable) {}
         try { usimChannel?.close() } catch (_: Throwable) {}
-        try { session?.closeChannels() } catch (_: Throwable) {}
         try { session?.close() } catch (_: Throwable) {}
         try { seService?.shutdown() } catch (_: Throwable) {}
         try { executor?.shutdownNow() } catch (_: Throwable) {}

@@ -346,9 +346,9 @@ class VoWiFiForegroundService : Service() {
                 appendGlobalLog("========================================")
 
                 usim = OmapiUsimClient(applicationContext)
-                if (!usim.connect(log = ::appendGlobalLog)) {
-                    appendGlobalLog("❌ 无法通过 OMAPI 打开 USIM（请确认应用签名已获卡片 ARA-M 授权）")
-                    failAndStop("OMAPI 连接失败")
+                if (!usim.connect(cfg, ::appendGlobalLog)) {
+                    appendGlobalLog("❌ 无法打开 USIM（卡来源=${cfg.cardSource}；OMAPI 需签名已获卡片 ARA-M 授权，USB 读卡器需 OTG 供电与授权）")
+                    failAndStop("连接卡片失败")
                     usim.close()
                     return@Thread
                 }

@@ -85,4 +85,7 @@ dependencies {
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
+
+    // 外置 USB CCID 读卡器（io.ustun.ccid，Apache-2.0，已 vendor 到 src/main/java/io/ustun/ccid）
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
 }

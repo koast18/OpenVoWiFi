@@ -29,7 +29,13 @@ data class VoWiFiConfig(
     val epdgOverride: String = "",
     val apn: String = "ims",
     val naiOverride: String = "",
-    val smscOverride: String = ""
+    val smscOverride: String = "",
+    /** 卡片来源："omapi"（手机卡槽）或 "usb"（外置 CCID 读卡器） */
+    val cardSource: String = "omapi",
+    /** USB 读卡器名（productName 子串，空=第一个） */
+    val usbReaderName: String = "",
+    /** 多槽读卡器的槽位号 */
+    val usbSlot: Int = 0
 )
 
 /**
@@ -234,7 +240,10 @@ class SmsRepository(context: Context) : SQLiteOpenHelper(
         epdgOverride = prefs.getString("epdg_override", "") ?: "",
         apn = prefs.getString("apn", "ims") ?: "ims",
         naiOverride = prefs.getString("nai_override", "") ?: "",
-        smscOverride = prefs.getString("smsc_override", "") ?: ""
+        smscOverride = prefs.getString("smsc_override", "") ?: "",
+        cardSource = prefs.getString("card_source", "omapi") ?: "omapi",
+        usbReaderName = prefs.getString("usb_reader_name", "") ?: "",
+        usbSlot = prefs.getInt("usb_slot", 0)
     )
 
     fun saveConfig(cfg: VoWiFiConfig) {
@@ -243,6 +252,9 @@ class SmsRepository(context: Context) : SQLiteOpenHelper(
             .putString("apn", cfg.apn.trim().ifEmpty { "ims" })
             .putString("nai_override", cfg.naiOverride.trim())
             .putString("smsc_override", cfg.smscOverride.trim())
+            .putString("card_source", cfg.cardSource)
+            .putString("usb_reader_name", cfg.usbReaderName.trim())
+            .putInt("usb_slot", cfg.usbSlot)
             .apply()
     }
 }

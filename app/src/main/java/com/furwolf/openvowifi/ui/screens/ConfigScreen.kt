@@ -29,6 +29,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -39,6 +40,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -59,6 +62,9 @@ fun ConfigScreen(
     var nai by remember { mutableStateOf(state.config.naiOverride) }
     var smsc by remember { mutableStateOf(state.config.smscOverride) }
     var envelopePlmn by remember { mutableStateOf("23487") }
+    var usbCard by remember { mutableStateOf(state.config.cardSource.equals("usb", true)) }
+    var usbReader by remember { mutableStateOf(state.config.usbReaderName) }
+    var usbSlotText by remember { mutableStateOf(state.config.usbSlot.toString()) }
 
     Column(
         modifier = Modifier
@@ -123,6 +129,91 @@ fun ConfigScreen(
                 Icon(Icons.Rounded.SimCard, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
                 Text("读取当前卡信息")
+            }
+        }
+
+        // 卡片 1.5：卡片来源（手机卡槽 / 外置 USB 读卡器）
+        SettingsSectionCard(icon = Icons.Rounded.SimCard, title = "卡片来源") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (usbCard) "外置 USB 读卡器 (CCID)" else "手机 OMAPI (SIM 卡槽)",
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 14.sp
+                    )
+                    Text(
+                        text = if (usbCard)
+                            "直连读卡器，不看卡内 ARA-M；需 OTG 供电 + USB 授权"
+                        else
+                            "走系统 SE HAL，需卡内 ARA-M 放行本应用签名",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        lineHeight = 16.sp
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                Switch(
+                    checked = usbCard,
+                    onCheckedChange = {
+                        usbCard = it
+                        onUpdateConfig(
+                            VoWiFiConfig(
+                                epdg, apn, nai, smsc,
+                                cardSource = if (it) "usb" else "omapi",
+                                usbReaderName = usbReader,
+                                usbSlot = usbSlotText.toIntOrNull() ?: 0
+                            ),
+                            false
+                        )
+                    }
+                )
+            }
+            if (usbCard) {
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = usbReader,
+                    onValueChange = {
+                        usbReader = it
+                        onUpdateConfig(
+                            VoWiFiConfig(
+                                epdg, apn, nai, smsc,
+                                cardSource = "usb",
+                                usbReaderName = it,
+                                usbSlot = usbSlotText.toIntOrNull() ?: 0
+                            ),
+                            false
+                        )
+                    },
+                    label = { Text("读卡器名（留空=第一个）") },
+                    placeholder = { Text("例如 kkesim / ACR38") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = usbSlotText,
+                    onValueChange = { v ->
+                        if (v.all { it.isDigit() }) {
+                            usbSlotText = v
+                            onUpdateConfig(
+                                VoWiFiConfig(
+                                    epdg, apn, nai, smsc,
+                                    cardSource = "usb",
+                                    usbReaderName = usbReader,
+                                    usbSlot = v.toIntOrNull() ?: 0
+                                ),
+                                false
+                            )
+                        }
+                    },
+                    label = { Text("槽位号（多槽读卡器，一般 0）") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
         }
 
