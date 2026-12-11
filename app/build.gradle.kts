@@ -17,6 +17,24 @@ android {
         versionName = (project.findProperty("appVersionName") as? String) ?: "2.3.0"
     }
 
+    // 可选签名：通过环境变量注入（CI 用 9eSIM 社区证书）。未注入时产出 unsigned APK。
+    val signingEnvFile: String? = System.getenv("OVW_KS_FILE")
+    signingConfigs {
+        if (signingEnvFile != null) {
+            create("release") {
+                storeFile = file(signingEnvFile)
+                storePassword = System.getenv("OVW_KS_PASS")
+                keyAlias = System.getenv("OVW_KEY_ALIAS")
+                keyPassword = System.getenv("OVW_KEY_PASS")
+                storeType = "JKS"
+                // 同时开启 v1/v2/v3，保证老解析器与第三方工具都能读到 package info
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
@@ -25,6 +43,10 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            // 由 AGP 在打包阶段完成对齐 + 签名，避免签名后再 zipalign 破坏签名块
+            if (signingEnvFile != null) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 

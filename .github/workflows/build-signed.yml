@@ -15,9 +15,25 @@ jobs:
   build-sign:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    env:
+      OVW_KS_FILE: ${{ github.workspace }}/community-key.jks
+      OVW_KS_PASS: '147258369'
+      OVW_KEY_ALIAS: 'key0'
+      OVW_KEY_PASS: '147258369'
+      EXPECTED_CERT_SHA1: 'd1c0f48b370e74d4ea4770ed4c3cd70a3198d31f'
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      # 仓库为 SHA-256 对象格式，actions/checkout 会以 sha1 初始化导致 "couldn't find remote ref"，
+      # 因此直接用 tarball 取源码。
+      - name: Fetch source
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 5 --retry-delay 3 \
+            "https://codeload.github.com/${GITHUB_REPOSITORY}/tar.gz/${GITHUB_SHA}" -o src.tgz
+          tar xzf src.tgz --strip-components=1 -C "${GITHUB_WORKSPACE}"
+          rm -f src.tgz
+          ls -la
+          grep -n "OVW_KS_FILE" app/build.gradle.kts
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -25,52 +41,64 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Accept Android SDK licenses
-        shell: bash
-        run: |
-          SDK_MANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
-          if [ -x "${SDK_MANAGER}" ]; then
-            yes | "${SDK_MANAGER}" --licenses >/dev/null 2>&1 || true
-          fi
-
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: wrapper
 
-      - name: Build unsigned Release APK
+      - name: Download 9eSIM community key
         shell: bash
         run: |
-          chmod +x ./gradlew || true
+          set -euo pipefail
+          curl -fsSL --retry 5 --retry-delay 3 -o "${OVW_KS_FILE}" \
+            https://raw.githubusercontent.com/9esim/9eSIMCommunityKey/ddc15a8b8c873d42faa6dcda5db03f5dbc4124c4/9eSIMCommunityKey.jks
+          echo "44745c415cd0abb1ca98987f04a9e123f41001d0681b5f57db1c8f0ff86bc1e5  ${OVW_KS_FILE}" | sha256sum --check -
+          keytool -list -v -keystore "${OVW_KS_FILE}" -storepass "${OVW_KS_PASS}" -alias "${OVW_KEY_ALIAS}" | grep -E "SHA1:|Alias name|Entry type"
+
+      - name: Build signed Release APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x ./gradlew
           ./gradlew :app:assembleRelease -PappVersionName="${{ inputs.version_name }}" --no-daemon --stacktrace
 
-      - name: Download community signing key
-        shell: bash
-        run: |
-          curl -fsSL --retry 3 -o community-key.jks \
-            https://raw.githubusercontent.com/9esim/9eSIMCommunityKey/ddc15a8b8c873d42faa6dcda5db03f5dbc4124c4/9eSIMCommunityKey.jks
-          echo "44745c415cd0abb1ca98987f04a9e123f41001d0681b5f57db1c8f0ff86bc1e5  community-key.jks" | sha256sum --check -
-
-      - name: Zipalign and sign
+      - name: Verify APK (signature / alignment / package info)
         shell: bash
         run: |
           set -euo pipefail
           BT="$(ls -d "${ANDROID_HOME}"/build-tools/* | sort -V | tail -n 1)"
           echo "build-tools: ${BT}"
-          UNSIGNED="$(find app/build/outputs/apk/release -maxdepth 1 -name '*-unsigned.apk' | head -n 1)"
-          [ -n "${UNSIGNED}" ] || UNSIGNED="$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' | head -n 1)"
-          echo "unsigned: ${UNSIGNED}"
+          ls -l app/build/outputs/apk/release/
+          APK="$(find app/build/outputs/apk/release -maxdepth 1 -name '*-release.apk' | head -n 1)"
+          [ -n "${APK}" ] || { echo "::error::signed release apk not found"; exit 1; }
+          echo "APK=${APK}" >> "$GITHUB_ENV"
+
           OUT="OpenVoWiFi-${{ inputs.version_name }}-9eSIM-signed.apk"
-          "${BT}/zipalign" -P 16 -f 4 "${UNSIGNED}" aligned.apk
-          "${BT}/apksigner" sign \
-            --ks community-key.jks --ks-type JKS --ks-key-alias key0 \
-            --ks-pass pass:147258369 --key-pass pass:147258369 \
-            --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
-            --out "${OUT}" aligned.apk
-          "${BT}/apksigner" verify --verbose --print-certs "${OUT}" | tee verification.txt
-          grep -E 'certificate SHA-1 digest: d1c0f48b370e74d4ea4770ed4c3cd70a3198d31f$' verification.txt
-          sha256sum "${OUT}" | tee "${OUT}.sha256"
+          cp "${APK}" "${OUT}"
           echo "OUT=${OUT}" >> "$GITHUB_ENV"
+
+          echo "===== unzip integrity ====="
+          unzip -tq "${OUT}"
+
+          echo "===== zip alignment ====="
+          "${BT}/zipalign" -c -P 16 -v 4 "${OUT}" | tail -3
+
+          echo "===== apksigner verify ====="
+          "${BT}/apksigner" verify --verbose --print-certs "${OUT}" | tee verification.txt
+          grep -E "certificate SHA-1 digest: ${EXPECTED_CERT_SHA1}$" verification.txt
+          grep -qE "^Verified using v1 scheme .*: true" verification.txt
+          grep -qE "^Verified using v2 scheme .*: true" verification.txt
+          grep -qE "^Verified using v3 scheme .*: true" verification.txt
+
+          echo "===== package info (aapt2 badging) ====="
+          "${BT}/aapt2" dump badging "${OUT}" | tee badging.txt | head -5
+          grep -q "^package: name='com.furwolf.openvowifi'" badging.txt
+          grep -q "sdkVersion:'28'" badging.txt
+
+          echo "===== manifest parse (aapt2 xmltree) ====="
+          "${BT}/aapt2" dump xmltree --file AndroidManifest.xml "${OUT}" | head -5
+
+          sha256sum "${OUT}" | tee "${OUT}.sha256"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -80,6 +108,7 @@ jobs:
             OpenVoWiFi-*-9eSIM-signed.apk
             OpenVoWiFi-*-9eSIM-signed.apk.sha256
             verification.txt
+            badging.txt
           if-no-files-found: error
 
       - name: Publish to fork release
@@ -91,6 +120,6 @@ jobs:
           TAG="v${{ inputs.version_name }}-9esim"
           gh release delete "${TAG}" --yes --cleanup-tag 2>/dev/null || true
           gh release create "${TAG}" \
-            "${OUT}" "${OUT}.sha256" verification.txt \
-            --title "OpenVoWiFi ${{ inputs.version_name }} (9eSIM community signed)" \
-            --notes "Release-signed with the 9eSIM community key (cert SHA-1 d1c0f48b370e74d4ea4770ed4c3cd70a3198d31f)."
+            "${OUT}" "${OUT}.sha256" verification.txt badging.txt \
+            --title "OpenVoWiFi ${{ inputs.version_name }} (9eSIM 社区证书签名)" \
+            --notes "由 GitHub Actions 编译 Release 并经 AGP 内置 signingConfig 签名（v1+v2+v3），证书 SHA-1: d1c0f48b370e74d4ea4770ed4c3cd70a3198d31f。若你的 eUICC ARA-M 放行的是其他证书，请替换 keystore 重新构建。"
