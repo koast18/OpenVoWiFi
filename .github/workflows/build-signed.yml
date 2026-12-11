@@ -113,12 +113,15 @@ jobs:
           grep -qE "^Verified using v3 scheme .*: true" verification-all.txt
 
           echo "===== package info (aapt2 badging) ====="
-          "${BT}/aapt2" dump badging "${OUT}" | tee badging.txt | head -5
+          "${BT}/aapt2" dump badging "${OUT}" > badging.txt 2>&1
+          head -5 badging.txt
           grep -q "^package: name='com.furwolf.openvowifi'" badging.txt
           grep -q "sdkVersion:'28'" badging.txt
 
           echo "===== manifest parse (aapt2 xmltree) ====="
-          "${BT}/aapt2" dump xmltree --file AndroidManifest.xml "${OUT}" | head -5
+          "${BT}/aapt2" dump xmltree --file AndroidManifest.xml "${OUT}" > xmltree.txt 2>&1
+          head -5 xmltree.txt
+          grep -q "E: manifest" xmltree.txt
 
           sha256sum "${OUT}" | tee "${OUT}.sha256"
 
