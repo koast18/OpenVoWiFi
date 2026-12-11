@@ -116,7 +116,7 @@ jobs:
           "${BT}/aapt2" dump badging "${OUT}" > badging.txt 2>&1
           head -5 badging.txt
           grep -q "^package: name='com.furwolf.openvowifi'" badging.txt
-          grep -q "sdkVersion:'28'" badging.txt
+          grep -q "minSdkVersion:'28'" badging.txt
 
           echo "===== manifest parse (aapt2 xmltree) ====="
           "${BT}/aapt2" dump xmltree --file AndroidManifest.xml "${OUT}" > xmltree.txt 2>&1
